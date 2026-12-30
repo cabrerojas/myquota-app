@@ -63,8 +63,9 @@ const bgStyles = StyleSheet.create({
 
 export default function LoginScreen() {
   const router = useRouter();
-  const { signIn, isLoading } = useGoogleSignIn(router);
+  const { signIn, isLoading, authError } = useGoogleSignIn(router);
   const [oauthError, setOauthError] = useState<string | null>(null);
+  const authenticationError = authError ?? oauthError;
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const slideAnim = useRef(new Animated.Value(20)).current;
 
@@ -161,7 +162,9 @@ export default function LoginScreen() {
             </Text>
           </Pressable>
         )}
-        {oauthError && <Text style={styles.oauthError}>{oauthError}</Text>}
+        {authenticationError && (
+          <Text style={styles.oauthError}>{authenticationError}</Text>
+        )}
 
         {/* ── Footer ────────────────────────────────────────── */}
         <View style={styles.footer}>
