@@ -10,7 +10,13 @@ import {
   Modal,
   TextInput,
 } from "react-native";
-import { useEffect, useLayoutEffect, useState, useCallback, useRef } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useCallback,
+  useRef,
+} from "react";
 import { Ionicons } from "@expo/vector-icons";
 import { getCreditCards } from "@/features/creditCards/services/creditCardsApi";
 import { getTransactionsByCreditCard } from "@/features/transactions/services/transactionsApi";
@@ -65,12 +71,15 @@ export default function QuotasScreen() {
       const cardsResponse = await getCreditCards();
       const cards = cardsResponse.items;
       setCreditCards(cards);
-      setSelectedCardId((currentCardId) => currentCardId ?? cards[0]?.id ?? null);
+      setSelectedCardId(
+        (currentCardId) => currentCardId ?? cards[0]?.id ?? null,
+      );
     } catch (error) {
       setError(
         error instanceof Error ? error.message : "Error al cargar las tarjetas",
       );
-      if (!isSessionExpired()) console.error("Error fetching credit cards:", error);
+      if (!isSessionExpired())
+        console.error("Error fetching credit cards:", error);
     } finally {
       setLoading(false);
     }

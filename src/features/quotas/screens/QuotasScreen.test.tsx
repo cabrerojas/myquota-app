@@ -87,7 +87,9 @@ describe("QuotasScreen", () => {
     if (!renderedTree) throw new Error("QuotasScreen did not render");
 
     expect(
-      renderedTree.root.findAll((node) => String(node.type) === "QuotasSkeleton"),
+      renderedTree.root.findAll(
+        (node) => String(node.type) === "QuotasSkeleton",
+      ),
     ).toHaveLength(0);
     const errorState = renderedTree.root.find(
       (node) => String(node.type) === "ErrorState",
@@ -124,7 +126,9 @@ describe("QuotasScreen", () => {
     const errorStates = () =>
       tree?.root.findAll((node) => String(node.type) === "ErrorState") ?? [];
     expect(errorStates()).toHaveLength(1);
-    expect(errorStates()[0].props.message).toBe("No se pudieron cargar las cuotas.");
+    expect(errorStates()[0].props.message).toBe(
+      "No se pudieron cargar las cuotas.",
+    );
 
     await act(async () => {
       errorStates()[0].props.onPress({ nativeEvent: {} });
@@ -157,9 +161,13 @@ describe("QuotasScreen", () => {
     if (!renderedTree) throw new Error("QuotasScreen did not render");
 
     expect(
-      renderedTree.root.findAllByType(TouchableOpacity).some((node) =>
-        node.findAllByType(Text).some((text) => text.props.children === "Cargar más"),
-      ),
+      renderedTree.root
+        .findAllByType(TouchableOpacity)
+        .some((node) =>
+          node
+            .findAllByType(Text)
+            .some((text) => text.props.children === "Cargar más"),
+        ),
     ).toBe(false);
   });
 
@@ -182,9 +190,13 @@ describe("QuotasScreen", () => {
     const renderedTree = tree;
     if (!renderedTree) throw new Error("QuotasScreen did not render");
 
-    const loadMore = renderedTree.root.findAllByType(TouchableOpacity).find((node) =>
-      node.findAllByType(Text).some((text) => text.props.children === "Cargar más"),
-    );
+    const loadMore = renderedTree.root
+      .findAllByType(TouchableOpacity)
+      .find((node) =>
+        node
+          .findAllByType(Text)
+          .some((text) => text.props.children === "Cargar más"),
+      );
     expect(loadMore).toBeDefined();
 
     await act(async () => {
@@ -368,9 +380,10 @@ describe("QuotasScreen", () => {
           metadata: { hasMore: false, nextCursor: null },
         });
       mockGetQuotasByTransaction.mockImplementationOnce(
-        () => new Promise<[]>((resolve) => {
-          finishStalePage = resolve;
-        }),
+        () =>
+          new Promise<[]>((resolve) => {
+            finishStalePage = resolve;
+          }),
       );
 
       await act(async () => {
@@ -379,11 +392,13 @@ describe("QuotasScreen", () => {
       const renderedTree = tree;
       if (!renderedTree) throw new Error("QuotasScreen did not render");
       const buttonWith = (label: string) =>
-        renderedTree.root.findAllByType(TouchableOpacity).find((button) =>
-          button.findAllByType(Text).some((text) =>
-            [text.props.children].flat().includes(label),
-          ),
-        );
+        renderedTree.root
+          .findAllByType(TouchableOpacity)
+          .find((button) =>
+            button
+              .findAllByType(Text)
+              .some((text) => [text.props.children].flat().includes(label)),
+          );
 
       await act(async () => {
         buttonWith("Cargar más")?.props.onPress();
@@ -415,9 +430,15 @@ describe("QuotasScreen", () => {
       await act(async () => {
         buttonWith("Crear Cuotas")?.props.onPress();
       });
-      expect(renderedTree.root.findAllByType(Text).some(
-        (text) => text.props.children === "Selecciona la compra a dividir en cuotas:",
-      )).toBe(true);
+      expect(
+        renderedTree.root
+          .findAllByType(Text)
+          .some(
+            (text) =>
+              text.props.children ===
+              "Selecciona la compra a dividir en cuotas:",
+          ),
+      ).toBe(true);
       expect(buttonWith(staleTransaction.merchant)).toBeUndefined();
     },
   );
