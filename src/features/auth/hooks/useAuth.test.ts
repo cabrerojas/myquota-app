@@ -167,7 +167,7 @@ describe("requestWithAuth", () => {
       accessToken = session.accessToken ?? accessToken;
       refreshToken = session.refreshToken ?? refreshToken;
     });
-    global.fetch = jest.fn((input: RequestInfo) => {
+    global.fetch = jest.fn((input: Parameters<typeof fetch>[0]) => {
       const url = String(input);
       if (url === "https://api.test/refresh") {
         refreshRequests += 1;
@@ -223,6 +223,39 @@ describe("requestWithAuth", () => {
         body: JSON.stringify({ refreshToken: "rotated-refresh-token" }),
       }),
     ]);
+  });
+
+  it("rejects a late 401 after another request expires the session without retrying anonymously", async () => {
+    const lateResponse = deferred<Response>();
+    const lateRequestStarted = deferred<void>();
+    mockGetAccessToken.mockResolvedValue("expired-token");
+    mockClearSession.mockImplementation(async () => {
+      mockGetAccessToken.mockResolvedValue(null);
+    });
+    mockEmitSessionExpired.mockImplementation(() => {
+      mockIsSessionExpired.mockReturnValue(true);
+    });
+    global.fetch = jest.fn((input: Parameters<typeof fetch>[0]) => {
+      if (input === "https://api.test/refresh")
+        return Promise.resolve(response(401));
+      if (input === "https://api.test/quotas") {
+        lateRequestStarted.resolve();
+        return lateResponse.promise;
+      }
+      return Promise.resolve(response(401));
+    });
+
+    const late = requestWithAuth("https://api.test/quotas");
+    await lateRequestStarted.promise;
+    await expect(
+      requestWithAuth("https://api.test/cards"),
+    ).rejects.toBeInstanceOf(SessionExpiredError);
+    lateResponse.resolve(response(401));
+
+    await expect(late).rejects.toBeInstanceOf(SessionExpiredError);
+    expect(global.fetch).toHaveBeenCalledTimes(3);
+    expect(mockClearSession).toHaveBeenCalledTimes(1);
+    expect(mockEmitSessionExpired).toHaveBeenCalledTimes(1);
   });
 
   it("retries with the refreshed access token if only the refresh token write fails", async () => {

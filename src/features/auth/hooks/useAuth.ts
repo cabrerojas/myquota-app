@@ -382,7 +382,10 @@ export async function requestWithAuth(input: RequestInfo, init?: RequestInit) {
       // already replaced. Retry it with the current token instead of opening a
       // second refresh flight.
       const currentAccessToken = await getAccessToken();
-      if (currentAccessToken === initialAccessToken) {
+      if (isSessionExpired() || sessionExpiryInFlight) {
+        throw new SessionExpiredError();
+      }
+      if (!currentAccessToken || currentAccessToken === initialAccessToken) {
         await refreshAccessToken();
       }
 
@@ -392,7 +395,7 @@ export async function requestWithAuth(input: RequestInfo, init?: RequestInit) {
       };
       res = await fetch(input, { ...init, headers: headers2 });
     } catch {
-      await expireSession();
+      if (!isSessionExpired()) await expireSession();
       throw new SessionExpiredError();
     }
   }
