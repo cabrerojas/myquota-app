@@ -9,10 +9,9 @@ import {
   Platform,
   ScrollView,
   KeyboardAvoidingView,
-  Animated,
   Alert,
 } from "react-native";
-import { useState, useEffect, useRef, type ComponentProps } from "react";
+import { useState, useEffect, type ComponentProps } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import type { DateTimePickerEvent } from "@react-native-community/datetimepicker";
 import { formatDateInput, toISODateString } from "@/shared/utils/format";
@@ -101,6 +100,12 @@ function parseDateLocal(dateStr: string): Date {
   return new Date(year, month - 1, day, 12, 0, 0);
 }
 
+// Suggested periods encode calendar dates, not moments to convert to Chile time.
+const parseSuggestedDate = (value: string): Date =>
+  new Date(`${value.slice(0, 10)}T12:00:00`);
+
+const CANONICAL_MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+
 type WizardStep = "intro" | "form";
 
 export default function BillingPeriodFormModal({
@@ -126,7 +131,6 @@ export default function BillingPeriodFormModal({
   const [showEndPicker, setShowEndPicker] = useState(false);
   const [showDuePicker, setShowDuePicker] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const fadeAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
     if (Platform.OS === "web") {
@@ -141,27 +145,38 @@ export default function BillingPeriodFormModal({
   useEffect(() => {
     if (visible) {
       setStep(isFirstTime ? "intro" : "form");
-      Animated.timing(fadeAnim, {
-        toValue: 1,
-        duration: 300,
-        useNativeDriver: Platform.OS !== "web",
-      }).start();
-    } else {
-      fadeAnim.setValue(0);
     }
-  }, [visible, isFirstTime, fadeAnim]);
+  }, [visible, isFirstTime]);
 
   useEffect(() => {
     if (initialData) {
       if (initialData.creditCardId) setCreditCardId(initialData.creditCardId);
-      if (initialData.month) {
-        setMonth(initialData.month);
-        setDisplayMonth(toMonthDisplay(initialData.month));
+      const parseDate = isOrphanSuggestion
+        ? parseSuggestedDate
+        : parseDateLocal;
+      const closingDate = initialData.endDate
+        ? parseDate(initialData.endDate)
+        : undefined;
+      let monthKey = initialData.month ?? "";
+      if (isOrphanSuggestion && !CANONICAL_MONTH.test(monthKey)) {
+        monthKey =
+          closingDate && !Number.isNaN(closingDate.getTime())
+            ? toMonthKey(closingDate)
+            : "";
       }
-      if (initialData.startDate)
-        setStartDate(parseDateLocal(initialData.startDate));
-      if (initialData.endDate) setEndDate(parseDateLocal(initialData.endDate));
-      if (initialData.dueDate) setDueDate(parseDateLocal(initialData.dueDate));
+      if (monthKey || isOrphanSuggestion) {
+        setMonth(monthKey);
+        setDisplayMonth(toMonthDisplay(monthKey));
+      }
+      if (initialData.startDate) setStartDate(parseDate(initialData.startDate));
+      if (closingDate) setEndDate(closingDate);
+      if (initialData.dueDate) {
+        setDueDate(parseDate(initialData.dueDate));
+      } else if (isOrphanSuggestion && closingDate) {
+        const suggestedDueDate = new Date(closingDate);
+        suggestedDueDate.setDate(suggestedDueDate.getDate() + 20);
+        setDueDate(suggestedDueDate);
+      }
     } else {
       setCreditCardId("");
       setMonth("");
@@ -170,7 +185,7 @@ export default function BillingPeriodFormModal({
       setEndDate(new Date());
       setDueDate(new Date());
     }
-  }, [initialData, visible]);
+  }, [initialData, isOrphanSuggestion, visible]);
 
   const handleSubmit = async () => {
     if (!month.trim()) return;
@@ -221,7 +236,7 @@ export default function BillingPeriodFormModal({
               onSkip={onClose}
             />
           ) : (
-            <Animated.View style={{ opacity: fadeAnim }}>
+            <View style={s.formStep}>
               <ScrollView showsVerticalScrollIndicator={false} bounces={false}>
                 {/* Header */}
                 <View style={s.header}>
@@ -400,6 +415,8 @@ export default function BillingPeriodFormModal({
                   </Pressable>
                   <Pressable
                     onPress={handleSubmit}
+                    accessibilityRole="button"
+                    accessibilityLabel="Crear período"
                     disabled={isSubmitting || !month.trim()}
                     style={({ pressed }) => [
                       s.btn,
@@ -419,7 +436,7 @@ export default function BillingPeriodFormModal({
                   </Pressable>
                 </View>
               </ScrollView>
-            </Animated.View>
+            </View>
           )}
         </View>
       </KeyboardAvoidingView>
@@ -629,10 +646,11 @@ const s = StyleSheet.create({
     borderTopRightRadius: 20,
     padding: 24,
     paddingBottom: 36,
-    maxHeight: "88%",
+    height: "88%",
     borderTopWidth: 1,
     borderColor: colors.border,
   },
+  formStep: { flex: 1 },
   header: {
     flexDirection: "row",
     alignItems: "center",
