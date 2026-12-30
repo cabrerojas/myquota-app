@@ -10,7 +10,7 @@ import {
   Modal,
   TextInput,
 } from "react-native";
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useLayoutEffect, useState, useCallback, useRef } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import { getCreditCards } from "@/features/creditCards/services/creditCardsApi";
 import { getTransactionsByCreditCard } from "@/features/transactions/services/transactionsApi";
@@ -22,7 +22,7 @@ import {
 } from "@/features/quotas/services/quotasApi";
 import { CreditCardBasic } from "@/shared/types/creditCard";
 import type { Transaction } from "@/shared/types/transaction";
-import QuotasSkeleton from "../components/QuotasSkeleton";
+import QuotasSkeleton from "@/features/quotas/components/QuotasSkeleton";
 import { isSessionExpired } from "@/shared/utils/authEvents";
 import ErrorState from "@/shared/components/ErrorState";
 import {
@@ -48,6 +48,8 @@ export default function QuotasScreen() {
   const [hasMore, setHasMore] = useState(true);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  const activeCardId = useRef<string | null>(null);
+  const currentRequest = useRef<symbol | null>(null);
 
   // Modal para crear cuotas
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -57,20 +59,48 @@ export default function QuotasScreen() {
   const [numQuotas, setNumQuotas] = useState("3");
   const [creating, setCreating] = useState(false);
 
-  // Load credit cards
-  useEffect(() => {
-    getCreditCards().then((cardsResponse) => {
+  const loadCreditCards = useCallback(async () => {
+    try {
+      setError(null);
+      const cardsResponse = await getCreditCards();
       const cards = cardsResponse.items;
       setCreditCards(cards);
-      if (cards.length > 0) {
-        setSelectedCardId(cards[0].id);
-      }
+      setSelectedCardId((currentCardId) => currentCardId ?? cards[0]?.id ?? null);
+    } catch (error) {
+      setError(
+        error instanceof Error ? error.message : "Error al cargar las tarjetas",
+      );
+      if (!isSessionExpired()) console.error("Error fetching credit cards:", error);
+    } finally {
       setLoading(false);
-    });
+    }
   }, []);
 
-  const fetchQuotas = useCallback(async (cursor?: string, isRefresh = false) => {
-    if (!selectedCardId) return;
+  // Load credit cards
+  useEffect(() => {
+    void loadCreditCards();
+  }, [loadCreditCards]);
+
+  useLayoutEffect(() => {
+    activeCardId.current = selectedCardId;
+    return () => {
+      activeCardId.current = null;
+      currentRequest.current = null;
+    };
+  }, [selectedCardId]);
+
+  const fetchQuotas = useCallback(async (cursor?: string) => {
+    if (!selectedCardId || selectedCardId !== activeCardId.current) return;
+    const request = Symbol();
+    currentRequest.current = request;
+    const isLaterPage = Boolean(cursor);
+    if (isLaterPage) {
+      setLoadingMore(true);
+    } else {
+      // A replacement page owns the list and invalidates any pending append.
+      setNextCursor(null);
+      setLoadingMore(false);
+    }
     try {
       setError(null);
       const txsResponse = await getTransactionsByCreditCard(
@@ -78,16 +108,8 @@ export default function QuotasScreen() {
         50,
         cursor,
       );
+      if (currentRequest.current !== request) return;
       const txs = txsResponse.items;
-
-      if (isRefresh || !cursor) {
-        setTransactions(txs);
-      } else {
-        setTransactions((prev) => [...prev, ...txs]);
-      }
-
-      setHasMore(txsResponse.metadata.hasMore);
-      setNextCursor(txsResponse.metadata.nextCursor);
 
       // Fetch quotas for all transactions in parallel
       const results = await Promise.all(
@@ -116,10 +138,21 @@ export default function QuotasScreen() {
         }),
       );
 
+      if (currentRequest.current !== request) return;
+
+      if (!isLaterPage) {
+        setTransactions(txs);
+      } else {
+        setTransactions((prev) => [...prev, ...txs]);
+      }
+
+      setHasMore(txsResponse.metadata.hasMore);
+      setNextCursor(txsResponse.metadata.nextCursor);
+
       setQuotas((prevQuotas: QuotaWithTransaction[]) => {
         const newQuotas = results.flat();
 
-        if (isRefresh || !cursor) {
+        if (!isLaterPage) {
           // Sort by due date
           newQuotas.sort(
             (a, b) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime(),
@@ -138,29 +171,39 @@ export default function QuotasScreen() {
         }
       });
     } catch (error) {
-      setError(error instanceof Error ? error.message : "Error al cargar las cuotas");
+      if (currentRequest.current !== request) return;
+      if (!isLaterPage) {
+        setError(error instanceof Error ? error.message : "Error al cargar las cuotas");
+      }
       if (!isSessionExpired()) console.error("Error fetching quotas:", error);
+    } finally {
+      if (currentRequest.current === request) {
+        if (isLaterPage) {
+          setLoadingMore(false);
+        } else {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
     }
   }, [selectedCardId]);
 
   useEffect(() => {
     if (selectedCardId) {
       setLoading(true);
-      fetchQuotas().finally(() => setLoading(false));
+      void fetchQuotas();
     }
   }, [selectedCardId, fetchQuotas]);
 
   const onRefresh = async () => {
+    if (!selectedCardId || selectedCardId !== activeCardId.current) return;
     setRefreshing(true);
-    setNextCursor(null);
-    await fetchQuotas(undefined, true);
-    setRefreshing(false);
+    await fetchQuotas();
   };
 
   const loadMore = () => {
-    if (loadingMore || !hasMore || !nextCursor) return;
-    setLoadingMore(true);
-    fetchQuotas(nextCursor);
+    if (loading || refreshing || loadingMore || !hasMore || !nextCursor) return;
+    void fetchQuotas(nextCursor);
   };
 
   const filteredQuotas = quotas.filter((q) => {
@@ -245,7 +288,12 @@ export default function QuotasScreen() {
   }
 
   if (error) {
-    return <ErrorState message="No se pudieron cargar las cuotas." onRetry={fetchQuotas} />;
+    return (
+      <ErrorState
+        message="No se pudieron cargar las cuotas."
+        onRetry={selectedCardId ? () => void fetchQuotas() : loadCreditCards}
+      />
+    );
   }
 
   return (
@@ -529,7 +577,7 @@ export default function QuotasScreen() {
         )}
 
         {/* Load More Button */}
-        {hasMore && (
+        {hasMore && nextCursor && (
           <TouchableOpacity
             style={styles.loadMoreButton}
             onPress={loadMore}
