@@ -1,16 +1,18 @@
-import { View, Text, StyleSheet } from "react-native";
+import { View, Text, StyleSheet, Pressable } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { glassSurface, glassSubtle } from "@/shared/theme/effects";
 import { colors } from "@/shared/theme/colors";
 import { borderRadius, spacing } from "@/shared/theme/tokens";
+import { useActiveBillingCycleSpending } from "@/features/dashboard/services/activeBillingCycleSpending";
 
 interface FinancialHealthIndicatorProps {
+  creditCardId: string | null;
   monthlyBudgetCLP?: number;
   monthlyBudgetUSD?: number;
-  spentCLP?: number;
-  spentUSD?: number;
-  daysToClose?: number | null;
 }
+
+const displayCalendarDate = (date: string) =>
+  date.split("-").reverse().join("/");
 
 type HealthLevel = "excellent" | "good" | "moderate" | "warning" | "critical";
 
@@ -64,12 +66,40 @@ const healthConfig: Record<
 };
 
 export default function FinancialHealthIndicator({
+  creditCardId,
   monthlyBudgetCLP,
   monthlyBudgetUSD,
-  spentCLP = 0,
-  spentUSD = 0,
-  daysToClose,
 }: FinancialHealthIndicatorProps) {
+  const spending = useActiveBillingCycleSpending(creditCardId);
+  if (!creditCardId) return null;
+
+  const period = spending.data?.period;
+  if (spending.isError || !period) {
+    const message = spending.isError
+      ? "No pudimos cargar el gasto del período"
+      : spending.isPending
+        ? "Cargando gasto del período"
+        : "Sin período de facturación activo";
+    return (
+      <View style={styles.noBudgetContainer} accessibilityLiveRegion="polite">
+        <Text style={styles.overline}>SALUD FINANCIERA</Text>
+        <Text style={styles.noBudgetTitle}>{message}</Text>
+        {spending.isError && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Reintentar gasto del período"
+            disabled={spending.isFetching}
+            onPress={() => void spending.refetch()}
+          >
+            <Text style={styles.retryText}>Reintentar</Text>
+          </Pressable>
+        )}
+      </View>
+    );
+  }
+
+  const { spentCLP, spentUSD, daysToClose } = period;
+  const dateRange = `${displayCalendarDate(period.startDate)} – ${displayCalendarDate(period.endDate)}`;
   const hasCLP = monthlyBudgetCLP && monthlyBudgetCLP > 0;
   const hasUSD = monthlyBudgetUSD && monthlyBudgetUSD > 0;
   const noBudget = !hasCLP && !hasUSD;
@@ -97,6 +127,11 @@ export default function FinancialHealthIndicator({
             color={colors.secondary}
           />
         </View>
+        <Text style={styles.primaryLabel}>gastado en el período activo</Text>
+        <Text style={styles.statusExplanation}>{dateRange}</Text>
+        <Text style={styles.remainingAmount}>
+          {`$${spentCLP.toLocaleString("es-CL")} · US$${spentUSD.toLocaleString("es-CL")}`}
+        </Text>
         <Text style={styles.noBudgetHint}>
           Configura un límite mensual en Perfil para ver cuánto te queda
           disponible.
@@ -126,7 +161,7 @@ export default function FinancialHealthIndicator({
   const budget = hasCLP ? monthlyBudgetCLP! : monthlyBudgetUSD!;
   const spent = hasCLP ? spentCLP : spentUSD;
   const currencySymbol = primaryCurrency === "CLP" ? "$" : "US$";
-  const usagePercent = (spent / budget) * 100;
+  const usagePercent = Math.max((spent / budget) * 100, 0);
   const progress = Math.min(Math.max(usagePercent, 0), 100);
   const remaining = budget - spent;
   const remainingLabel = remaining >= 0 ? "Te quedan" : "Excediste por";
@@ -162,21 +197,24 @@ export default function FinancialHealthIndicator({
         {currencySymbol}
         {spent.toLocaleString("es-CL")}
       </Text>
-      <Text style={styles.primaryLabel}>gastado este mes</Text>
+      <Text style={styles.primaryLabel}>gastado en el período activo</Text>
+      <Text style={styles.statusExplanation}>{dateRange}</Text>
       <Text style={styles.remainingAmount}>
         {remainingLabel} {currencySymbol}
         {Math.abs(remaining).toLocaleString("es-CL")}
       </Text>
-      {daysToClose !== null && daysToClose !== undefined && (
-        <View style={styles.closingRow}>
-          <Ionicons name="calendar-outline" size={14} color={colors.textSecondary} />
-          <Text style={styles.closingText}>
-            {daysToClose === 0
-              ? "Tu facturación cierra hoy"
-              : `Quedan ${daysToClose} día${daysToClose !== 1 ? "s" : ""} para el cierre`}
-          </Text>
-        </View>
-      )}
+      <View style={styles.closingRow}>
+        <Ionicons
+          name="calendar-outline"
+          size={14}
+          color={colors.textSecondary}
+        />
+        <Text style={styles.closingText}>
+          {daysToClose === 0
+            ? "Tu facturación cierra hoy"
+            : `Quedan ${daysToClose} día${daysToClose !== 1 ? "s" : ""} para el cierre`}
+        </Text>
+      </View>
       <View
         style={styles.progressTrack}
         accessibilityLabel={`${Math.round(usagePercent)}% del presupuesto utilizado`}
@@ -218,6 +256,11 @@ const styles = StyleSheet.create({
     padding: spacing.lg,
     marginBottom: spacing.md,
   } as any,
+  retryText: {
+    color: colors.accent,
+    marginTop: spacing.sm,
+    fontWeight: "700",
+  },
   noBudgetContainer: {
     ...glassSubtle,
     padding: spacing.lg,

@@ -1,6 +1,7 @@
 import { requestWithAuth } from "@/features/auth/hooks/useAuth";
 import { API_BASE_URL } from "@/config/api";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { activeBillingCycleSpendingKey } from "@/features/dashboard/services/activeBillingCycleSpending";
 
 export interface BillingPeriod {
   id: string;
@@ -221,6 +222,9 @@ export const useCreateBillingPeriod = () => {
       queryClient.invalidateQueries({
         queryKey: ["billingPeriods", creditCardId],
       });
+      queryClient.invalidateQueries({
+        queryKey: activeBillingCycleSpendingKey(creditCardId),
+      });
       // Also invalidate debt summary as it depends on billing periods
       queryClient.invalidateQueries({ queryKey: ["debtSummary"] });
     },
@@ -243,6 +247,9 @@ export const useUpdateBillingPeriod = () => {
       queryClient.invalidateQueries({
         queryKey: ["billingPeriods", creditCardId],
       });
+      queryClient.invalidateQueries({
+        queryKey: activeBillingCycleSpendingKey(creditCardId),
+      });
       queryClient.invalidateQueries({ queryKey: ["debtSummary"] });
     },
   });
@@ -261,6 +268,9 @@ export const useDeleteBillingPeriod = () => {
     onSuccess: (_, { creditCardId }) => {
       queryClient.invalidateQueries({
         queryKey: ["billingPeriods", creditCardId],
+      });
+      queryClient.invalidateQueries({
+        queryKey: activeBillingCycleSpendingKey(creditCardId),
       });
       queryClient.invalidateQueries({ queryKey: ["debtSummary"] });
     },
