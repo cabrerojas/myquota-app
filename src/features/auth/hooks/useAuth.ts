@@ -31,6 +31,15 @@ import {
 
 type AppRouter = ReturnType<typeof useRouter>;
 
+export const AUTHENTICATION_ERROR_MESSAGE =
+  "No pudimos iniciar sesión. Inténtalo de nuevo.";
+
+const isToken = (value: unknown): value is string =>
+  typeof value === "string" && value.trim().length > 0;
+
+let refreshInFlight: Promise<string> | null = null;
+let sessionExpiryInFlight: Promise<void> | null = null;
+
 // ── PKCE helpers ───────────────────────────────────────────────────────────
 
 function arrayBufferToBase64Url(buffer: ArrayBuffer): string {
@@ -105,22 +114,22 @@ async function authenticateWithBackend(
 
     const data = await res.json();
 
-    if (data.accessToken) {
-      resetSessionExpired();
-      await persistSession({
-        accessToken: data.accessToken,
-        refreshToken: data.refreshToken,
-        user: {
-          givenName: user.givenName ?? undefined,
-          familyName: user.familyName ?? undefined,
-          email: user.email ?? undefined,
-          photo: user.photo ?? undefined,
-        },
-      });
-      router.replace("/");
-    } else {
-      console.error("Backend authentication failed.");
+    if (!res.ok || !isToken(data?.accessToken)) {
+      throw new Error("Backend authentication failed.");
     }
+
+    resetSessionExpired();
+    await persistSession({
+      accessToken: data.accessToken,
+      refreshToken: isToken(data.refreshToken) ? data.refreshToken : undefined,
+      user: {
+        givenName: user.givenName ?? undefined,
+        familyName: user.familyName ?? undefined,
+        email: user.email ?? undefined,
+        photo: user.photo ?? undefined,
+      },
+    });
+    router.replace("/");
   } finally {
     clearTimeout(timeout);
   }
@@ -128,8 +137,10 @@ async function authenticateWithBackend(
 
 export const useGoogleSignIn = (router: AppRouter) => {
   const [isLoading, setIsLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   const handleSignIn = useCallback(async () => {
+    setAuthError(null);
     setIsLoading(true);
     try {
       if (Platform.OS === "web") {
@@ -167,7 +178,7 @@ export const useGoogleSignIn = (router: AppRouter) => {
         if (isSuccessResponse(response)) {
           const { idToken, user, serverAuthCode } = response.data;
           if (!idToken) {
-            console.error("Error: No se obtuvo el idToken de Google.");
+            setAuthError(AUTHENTICATION_ERROR_MESSAGE);
             return;
           }
           await authenticateWithBackend(
@@ -179,13 +190,13 @@ export const useGoogleSignIn = (router: AppRouter) => {
         }
       }
     } catch {
-      console.error("Google Sign-In failed.");
+      setAuthError(AUTHENTICATION_ERROR_MESSAGE);
     } finally {
       setIsLoading(false);
     }
   }, [router]);
 
-  return { signIn: handleSignIn, isLoading };
+  return { signIn: handleSignIn, isLoading, authError };
 };
 
 /**
@@ -212,7 +223,7 @@ export async function parseOAuthReturn(
     sessionStorage.removeItem(googleAuthRuntimeConfig.storageKeys.correlation);
     sessionStorage.removeItem(googleAuthRuntimeConfig.storageKeys.returnFlag);
     window.history.replaceState(null, "", "/");
-    return "Unable to complete sign-in. Please try again.";
+    return AUTHENTICATION_ERROR_MESSAGE;
   }
 
   const correlation = consumeWebOAuthCorrelation(
@@ -224,7 +235,7 @@ export async function parseOAuthReturn(
   window.history.replaceState(null, "", "/");
 
   if ("error" in correlation) {
-    return "Unable to complete sign-in. Please try again.";
+    return AUTHENTICATION_ERROR_MESSAGE;
   }
 
   const redirectUri = getGoogleAuthRedirectUri(window.location.origin);
@@ -242,7 +253,7 @@ export async function parseOAuthReturn(
     );
     return null;
   } catch {
-    return "Unable to complete sign-in. Please try again.";
+    return AUTHENTICATION_ERROR_MESSAGE;
   }
 }
 
@@ -285,16 +296,10 @@ export const getAuthHeaders = async () => {
   return headers;
 };
 
-async function attemptRefresh() {
+async function attemptRefresh(): Promise<string> {
   const refreshToken = await getRefreshToken();
 
   if (!refreshToken) {
-    // limpiar sesión local si no hay refresh token para forzar login
-    try {
-      await clearSession();
-    } catch (e) {
-      console.warn("Error clearing storage when missing refresh token:", e);
-    }
     throw new Error("No refresh token");
   }
 
@@ -306,19 +311,47 @@ async function attemptRefresh() {
 
   if (!res.ok) throw new Error("Refresh failed");
   const data = await res.json();
-  if (data.accessToken) {
-    try {
-      await persistSession({
-        accessToken: data.accessToken,
-        refreshToken: data.refreshToken,
-      });
-    } catch (err) {
-      console.warn("Session storage setItemAsync error:", err);
-    }
+  if (!isToken(data?.accessToken)) throw new Error("Invalid refresh response");
 
-    return data.accessToken;
+  try {
+    await persistSession({
+      accessToken: data.accessToken,
+      refreshToken: isToken(data.refreshToken) ? data.refreshToken : undefined,
+    });
+  } catch {
+    // A partial storage write is not a rejected refresh. The retry reads the
+    // current stored token, which may already have been updated successfully.
+    console.warn("Could not persist the refreshed session.");
   }
-  throw new Error("Invalid refresh response");
+
+  return data.accessToken;
+}
+
+function refreshAccessToken(): Promise<string> {
+  if (!refreshInFlight) {
+    refreshInFlight = attemptRefresh().finally(() => {
+      refreshInFlight = null;
+    });
+  }
+
+  return refreshInFlight;
+}
+
+function expireSession(): Promise<void> {
+  if (!sessionExpiryInFlight) {
+    sessionExpiryInFlight = clearSession()
+      .catch((error: unknown) => {
+        console.warn("Error clearing expired session:", error);
+      })
+      .then(() => {
+        emitSessionExpired();
+      })
+      .finally(() => {
+        sessionExpiryInFlight = null;
+      });
+  }
+
+  return sessionExpiryInFlight;
 }
 
 export class SessionExpiredError extends Error {
@@ -333,23 +366,36 @@ export async function requestWithAuth(input: RequestInfo, init?: RequestInit) {
     throw new SessionExpiredError();
   }
 
+  const initialAccessToken = await getAccessToken();
   const headers = {
     ...((init?.headers as Record<string, string>) || {}),
-    ...(await getAuthHeaders()),
+    "Content-Type": "application/json",
+    ...(initialAccessToken
+      ? { Authorization: `Bearer ${initialAccessToken}` }
+      : {}),
   };
   let res = await fetch(input, { ...init, headers });
 
   if (res.status === 401) {
     try {
-      await attemptRefresh();
+      // A delayed response can belong to the token that a concurrent refresh
+      // already replaced. Retry it with the current token instead of opening a
+      // second refresh flight.
+      const currentAccessToken = await getAccessToken();
+      if (isSessionExpired() || sessionExpiryInFlight) {
+        throw new SessionExpiredError();
+      }
+      if (!currentAccessToken || currentAccessToken === initialAccessToken) {
+        await refreshAccessToken();
+      }
+
       const headers2 = {
         ...((init?.headers as Record<string, string>) || {}),
         ...(await getAuthHeaders()),
       };
       res = await fetch(input, { ...init, headers: headers2 });
     } catch {
-      await clearSession();
-      emitSessionExpired();
+      if (!isSessionExpired()) await expireSession();
       throw new SessionExpiredError();
     }
   }
