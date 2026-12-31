@@ -20,10 +20,8 @@ import {
 } from "@/features/transactions/services/transactionsApi";
 import { useRecentTransactions } from "@/features/dashboard/services/recentTransactionsApi";
 import { useMyProfile } from "@/features/profile/services/userApi";
-import {
-  createBillingPeriod,
-  useBillingPeriods,
-} from "@/features/billingPeriods/services/billingPeriodsApi";
+import { createBillingPeriod } from "@/features/billingPeriods/services/billingPeriodsApi";
+import { activeBillingCycleSpendingKey } from "@/features/dashboard/services/activeBillingCycleSpending";
 import BillingPeriodFormModal from "@/features/billingPeriods/components/BillingPeriodFormModal";
 import CardsSection from "@/features/creditCards/components/CardsSection";
 import MonthlyStats from "../components/MonthlyStats";
@@ -162,7 +160,6 @@ export default function DashboardScreen() {
   const creditCards = useMemo(() => creditCardsData ?? [], [creditCardsData]);
   const { data: debtSummary, isError: debtError } = useDebtSummary();
   const { data: profile } = useMyProfile();
-  const { data: billingPeriodsData } = useBillingPeriods(selectedCardId ?? "");
   const {
     data: transactions = [],
     isLoading: isLoadingTransactions,
@@ -170,72 +167,11 @@ export default function DashboardScreen() {
     error: recentTransactionsError,
   } = useRecentTransactions(selectedCardId, 10);
 
-  const billingPeriods = useMemo(
-    () => billingPeriodsData?.items ?? [],
-    [billingPeriodsData],
-  );
-
   const transactionsRoute: Href = "/(tabs)/transacciones";
   const uncategorizedTransactionsRoute: Href = {
     pathname: "/(tabs)/transacciones",
     params: { filter: "uncategorized" },
   };
-
-  const activePeriod = useMemo(() => {
-    if (!billingPeriods.length) return null;
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    return (
-      billingPeriods.find((p) => {
-        const start = new Date(p.startDate);
-        start.setHours(0, 0, 0, 0);
-        const end = new Date(p.endDate);
-        end.setHours(23, 59, 59, 999);
-        return today >= start && today <= end;
-      }) ?? null
-    );
-  }, [billingPeriods]);
-
-  const selectedCard = useMemo(
-    () => creditCards.find((c) => c.id === selectedCardId) ?? null,
-    [creditCards, selectedCardId],
-  );
-
-  const daysToClose: number | null = useMemo(() => {
-    if (activePeriod) {
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const end = new Date(activePeriod.endDate);
-      end.setHours(23, 59, 59, 999);
-      return Math.ceil(
-        (end.getTime() - today.getTime()) / (1000 * 60 * 60 * 24),
-      );
-    }
-    // Fallback: use closingDay from the card if configured
-    if (selectedCard?.closingDay) {
-      const today = new Date();
-      const year = today.getFullYear();
-      const month = today.getMonth();
-      const lastDay = new Date(year, month + 1, 0).getDate();
-      const closingDay = Math.min(selectedCard.closingDay, lastDay);
-      if (today.getDate() >= closingDay) {
-        const nextMonth = month + 1;
-        const nextYear = nextMonth > 11 ? year + 1 : year;
-        const nextMonthIdx = nextMonth > 11 ? 0 : nextMonth;
-        const nextLast = new Date(nextYear, nextMonthIdx + 1, 0).getDate();
-        const nextClosing = Math.min(selectedCard.closingDay, nextLast);
-        const nextClosingDate = new Date(nextYear, nextMonthIdx, nextClosing);
-        return Math.ceil(
-          (nextClosingDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24),
-        );
-      }
-      const closingDate = new Date(year, month, closingDay);
-      return Math.ceil(
-        (closingDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24),
-      );
-    }
-    return null;
-  }, [activePeriod, selectedCard?.closingDay]);
 
   const { count: uncategorizedCount, refreshCount } = useUncategorized();
 
@@ -334,6 +270,9 @@ export default function DashboardScreen() {
     });
     await queryClient.invalidateQueries({
       queryKey: ["billingPeriods", selectedCardId],
+    });
+    await queryClient.invalidateQueries({
+      queryKey: activeBillingCycleSpendingKey(selectedCardId),
     });
     await queryClient.invalidateQueries({ queryKey: ["debtSummary"] });
     await queryClient.invalidateQueries({ queryKey: ["creditCards"] });
@@ -435,11 +374,9 @@ export default function DashboardScreen() {
           <Text style={styles.welcome}>Hola, {userName} 👋</Text>
 
           <FinancialHealthIndicator
+            creditCardId={selectedCardId}
             monthlyBudgetCLP={profile?.monthlyBudgetCLP}
             monthlyBudgetUSD={profile?.monthlyBudgetUSD}
-            spentCLP={debtSummary?.nextMonthCLP}
-            spentUSD={debtSummary?.nextMonthUSD}
-            daysToClose={daysToClose}
           />
 
           <CardsSection
